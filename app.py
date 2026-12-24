@@ -89,6 +89,7 @@ if uploaded is not None:
         ingested = ingest_bytes(file_bytes, uploaded.name)
         st.session_state["file_sig"] = file_sig
         st.session_state["df"] = ingested.df
+        st.session_state["fixes"] = ingested.fixes
         st.session_state["payload"] = ingested.payload
         st.session_state["pipeline_result"] = _call_pipeline(ingested.df, ingested.payload, file_bytes=file_bytes, file_name=uploaded.name)
         st.session_state["chat_history"] = []
@@ -122,6 +123,11 @@ if uploaded is not None:
             mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
             use_container_width=True,
         )
+
+    if st.session_state.get("fixes"):
+        st.info("**Veride yapılan düzeltmeler**\n\n" + "\n".join(f"- {x}" for x in st.session_state["fixes"]))
+        st.download_button("Temizlenmiş CSV indir", data=df.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig"),
+                           file_name=f"{stem}_temiz.csv", mime="text/csv")
 
     components.html(live_html, height=2100, scrolling=True)
 
