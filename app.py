@@ -11,6 +11,7 @@ import streamlit.components.v1 as components
 from src.ai_agent import answer_user_question, generate_agent_brief
 from src.exporters.excel_exporter import export_analysis_excel
 from src.exporters.html_exporter import build_html_report
+from src.exporters.logistics_report import build_logistics_dashboard, build_logistics_pptx
 from src.exporters.pptx_exporter import build_pptx_report
 from src.exporters.quality_dashboard import build_quality_dashboard
 from src.exporters.quality_pptx import build_quality_pptx
@@ -108,7 +109,10 @@ if uploaded is not None:
     pptx_bytes = build_pptx_report(result=result, df=df, filename=uploaded.name, run_id=run_id, domain=domain, agent_brief=brief)
     excel_bytes = export_analysis_excel(df, result)
     findings = brief.facts["findings"]
-    if findings:
+    if findings and findings.get("kind") == "logistics":
+        live_html = export_html = build_logistics_dashboard(df, findings, uploaded.name)
+        pptx_bytes = build_logistics_pptx(findings, uploaded.name, brief.notes)
+    elif findings:
         live_html = export_html = build_quality_dashboard(df, findings, brief.facts["meta"], uploaded.name)
         pptx_bytes = build_quality_pptx(findings, uploaded.name, brief.notes, brief.executive_summary)
     stem = uploaded.name.rsplit(".", 1)[0]

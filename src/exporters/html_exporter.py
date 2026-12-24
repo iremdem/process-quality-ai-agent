@@ -36,7 +36,7 @@ def _detect_columns(df: pd.DataFrame) -> dict[str, Any]:
     num_cols: list[str] = []
     cat_cols: list[str] = []
     for c in cols:
-        if c == date_col:
+        if c == date_col or str(c).strip().lower() in ("latitude", "longitude", "lat", "lon", "lng", "enlem", "boylam"):
             continue
         series_num = pd.to_numeric(df[c], errors="coerce")
         if series_num.notna().mean() >= 0.7 and df[c].nunique(dropna=True) > 2:

@@ -11,6 +11,7 @@ import pandas as pd
 import streamlit as st
 
 from .analyzers.findings import build_findings
+from .analyzers.logistics import build_logistics_findings
 
 try:
     from google import genai as genai_sdk
@@ -305,6 +306,16 @@ def _build_domain_facts(df: pd.DataFrame, meta: dict[str, Any]) -> dict[str, Any
             elif k["label"] == "En Riskli Makine":
                 k.update(value=top_machine, sub=findings["combo_name"])
 
+    logistics = None if findings else build_logistics_findings(df)
+    if logistics:
+        findings = logistics
+        domain = "logistics_supply_chain"
+        actions = logistics["actions"]
+        summary_bullets = [logistics["summary"], *logistics["warnings"]]
+        kpis = [{"label": "Sevkiyat", "value": str(logistics["records"]), "sub": "Kayıt", "accent": "navy"},
+                {"label": "Gecikme Oranı", "value": f"%{logistics['rate']:.1f}", "sub": f"{logistics['late']} geciken", "accent": "red"}]
+        top_machine, top_error, pareto_rows, top_drivers, spc_summary, ooc_count = "", "", [], [], "", 0
+
     return {
         "findings": findings,
         "domain": domain,
@@ -466,7 +477,7 @@ def answer_user_question(
     q = question.lower()
     if facts["findings"] and any(k in q for k in ("öner", "çözüm", "aksiyon", "ne yap")):
         return "\n".join(f"- **{a[0]}** {a[1]}. {a[2]}." for a in brief.actions)
-    if facts["findings"] and any(k in q for k in ("vardiya", "makine", "risk", "en kötü")):
+    if facts["findings"] and any(k in q for k in ("vardiya", "makine", "risk", "en kötü", "araç", "gecik", "neden", "trafik")):
         return brief.executive_summary
     if any(k in q for k in ("makine", "hat", "en kötü", "risk", "sapma")):
         if facts["top_machine"]:
