@@ -8,6 +8,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from src.exporters.html_exporter import build_html_report
+from src.exporters.pptx_exporter import build_pptx_report
 from src.ingestion import ingest_bytes
 from src.pipeline import run_pipeline
 
@@ -119,7 +120,7 @@ def _payload_alerts_to_dicts(payload: Any) -> list[dict[str, Any]]:
     return alerts_out
 
 
-top_l, top_m, top_r = st.columns([3.2, 1.0, 1.3])
+top_l, top_m, top_h, top_p = st.columns([2.8, 1.0, 1.2, 1.35])
 with top_l:
     uploaded = st.file_uploader(
         "CSV / Excel Dosyası Yükle",
@@ -128,8 +129,6 @@ with top_l:
     )
 with top_m:
     run_btn = st.button("Analizi Çalıştır", use_container_width=True, type="primary", disabled=uploaded is None)
-
-export_name = "analiz_sunum.html"
 
 if uploaded is not None:
     file_bytes = uploaded.getvalue()
@@ -163,27 +162,37 @@ if uploaded is not None:
 
     live_html = _build_html_safe(result, df, uploaded.name, run_id, domain, embed_mode=True)
     export_html = _build_html_safe(result, df, uploaded.name, run_id, domain, embed_mode=False)
-    export_name = f"{uploaded.name.rsplit('.', 1)[0]}_sunum.html"
+    pptx_bytes = build_pptx_report(
+        result=result,
+        df=df,
+        filename=uploaded.name,
+        run_id=run_id,
+        domain=domain,
+    )
+    stem = uploaded.name.rsplit(".", 1)[0]
 
-    with top_r:
+    with top_h:
         st.download_button(
             "HTML Sunum İndir",
             data=export_html.encode("utf-8"),
-            file_name=export_name,
+            file_name=f"{stem}_sunum.html",
             mime="text/html",
+            use_container_width=True,
+        )
+    with top_p:
+        st.download_button(
+            "PPTX Kök Neden İndir",
+            data=pptx_bytes,
+            file_name=f"{stem}_kok_neden_sunumu.pptx",
+            mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
             use_container_width=True,
         )
 
     components.html(live_html, height=1320, scrolling=True)
 else:
-    with top_r:
-        st.download_button(
-            "HTML Sunum İndir",
-            data=b"",
-            file_name=export_name,
-            mime="text/html",
-            use_container_width=True,
-            disabled=True,
-        )
+    with top_h:
+        st.download_button("HTML Sunum İndir", data=b"", file_name="sunum.html", mime="text/html", use_container_width=True, disabled=True)
+    with top_p:
+        st.download_button("PPTX Kök Neden İndir", data=b"", file_name="sunum.pptx", mime="application/vnd.openxmlformats-officedocument.presentationml.presentation", use_container_width=True, disabled=True)
     empty_html = _build_html_safe({}, None, "Dosya Bekleniyor", "ready", "universal_analytics", embed_mode=True)
     components.html(empty_html, height=760, scrolling=True)
