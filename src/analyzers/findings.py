@@ -18,6 +18,40 @@ def _rates(df: pd.DataFrame, cols: list[str], p: str, d: str) -> pd.DataFrame:
     return g.sort_values("rate", ascending=False)
 
 
+def _periods(w: pd.DataFrame, meta: dict[str, Any], p: str, d: str, m: str, s: str, top: tuple) -> list[dict[str, Any]]:
+    """Ay ay değişim: oran, en çok katkı yapan makine/vardiya, lider hata."""
+    if not meta.get("date_col"):
+        return []
+    t = w.assign(_t=pd.to_datetime(w[meta["date_col"]], errors="coerce")).dropna(subset=["_t"])
+    err = meta.get("error_col")
+    out: list[dict[str, Any]] = []
+    prev = None
+    for month, g in t.groupby(t["_t"].dt.strftime("%Y-%m")):
+        prod, bad = float(g[p].sum()), float(g[d].sum())
+        parts = g.groupby([m, s])[d].sum() / prod * 100  # toplamı ayın hata oranıdır
+        combo = g[(g[m] == top[0]) & (g[s] == top[1])]
+        item = {"month": month, "days": int(g["_t"].dt.date.nunique()), "prod": prod, "def": bad,
+                "rate": bad / prod * 100, "delta": None, "clear": False, "driver": "", "driver_delta": 0.0,
+                "combo_rate": float(combo[d].sum() / combo[p].sum() * 100) if combo[p].sum() else None,
+                "top_error": ""}
+        if err:
+            e = g[~g[err].astype(str).str.strip().str.lower().isin(NEUTRAL)].groupby(err)[d].sum()
+            item["top_error"] = str(e.idxmax()) if len(e) else ""
+        if prev:
+            item["delta"] = item["rate"] - prev["rate"]
+            pb = (bad + prev["def"]) / (prod + prev["prod"])
+            item["clear"] = abs(item["delta"]) / 100 > 2 * np.sqrt(pb * (1 - pb) * (1 / prod + 1 / prev["prod"]))
+            change = parts.sub(prev["parts"], fill_value=0)
+            key = change.idxmax() if item["delta"] >= 0 else change.idxmin()
+            item["driver"], item["driver_delta"] = f"{key[0]} / {key[1]}", float(change[key])
+        item["parts"] = parts
+        out.append(item)
+        prev = item
+    for item in out:
+        item.pop("parts")
+    return out
+
+
 def build_findings(df: pd.DataFrame, meta: dict[str, Any]) -> dict[str, Any] | None:
     p, d, m, s = (meta.get(k) for k in ("prod_col", "defect_col", "machine_col", "shift_col"))
     if meta.get("domain") != "manufacturing_quality" or not all((p, d, m, s)) or len({p, d, m, s}) < 4:
@@ -100,7 +134,9 @@ def build_findings(df: pd.DataFrame, meta: dict[str, Any]) -> dict[str, Any] | N
         "heat_cols": [str(x) for x in sorted(w[s].unique())],
         "heat": {f"{a}|{b}": float(r) for (a, b), r in combo["rate"].items()},
         "machines": [(str(k[0] if isinstance(k, tuple) else k), float(r)) for k, r in _rates(w, [m], p, d)["rate"].items()],
-        "checks": checks, "pareto": pareto, "monthly": monthly,
+        "checks": checks, "periods": _periods(w, meta, p, d, m, s, (top_m, top_s)),
+        "target_rate": (total_d - 0.5 * max(float(top.excess), 0.0)) / total_p * 100,
+        "pareto": pareto, "monthly": monthly,
         "ooc_high": high, "ooc_low": low, "records": len(w),
         "actions": actions,
         "summary": (f"Genel hata oranı %{rate:.2f}. En yüksek oran {combo_name} kombinasyonunda (%{top.rate:.2f}); "

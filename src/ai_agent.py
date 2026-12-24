@@ -85,7 +85,8 @@ def detect_schema_and_domain(df: pd.DataFrame) -> dict[str, Any]:
         "prod_col": pick(["uretilen_adet", "üretilen_adet", "produced", "qty", "quantity", "hacim", "volume"]) or (num_cols[0] if num_cols else None),
         "defect_col": pick(["hatali_adet", "hatalı_adet", "defect", "defects", "scrap", "fire", "gecikme", "delay"]),
         "error_col": pick(["hata_turu", "hata_türü", "defect_type", "error_type", "reason", "neden", "delay_reason"]),
-        "machine_col": pick(["makine", "machine", "hat", "line", "istasyon", "station", "asset_id", "truck", "arac"]),
+        "machine_col": pick(["makine", "machine", "tezgah", "tezgâh", "istasyon", "station", "asset_id", "truck", "arac"])
+        or next((c for c in cols if re.search(r"(^|[_ ])(hat|line)($|[_ ])", str(c).strip().lower())), None),
         "shift_col": pick(["vardiya", "shift", "traffic", "trafik", "durum", "status"]),
         "operator_col": pick(["operator", "operatör", "driver", "surucu"]),
         "lot_col": pick(["lot", "batch", "hammadde", "material", "tedarikci", "supplier"]),

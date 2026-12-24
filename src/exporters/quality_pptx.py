@@ -76,6 +76,101 @@ def _table(slide, x, y, widths, rows, row_h=0.6, size=12):
     return t
 
 
+MONTHS = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
+
+
+def _month(key: str) -> str:
+    return f"{MONTHS[int(key[5:7]) - 1]} {key[:4]}"
+
+
+def _line(slide, x, y, w, h, cats, series):
+    data = CategoryChartData()
+    data.categories = cats
+    for name, vals in series:
+        data.add_series(name, vals)
+    ch = slide.shapes.add_chart(XL_CHART_TYPE.LINE_MARKERS, Inches(x), Inches(y), Inches(w), Inches(h), data).chart
+    ch.has_title = False
+    ch.has_legend = True
+    ch.legend.include_in_layout = False
+    ch.font.size = Pt(12)
+    ch.value_axis.minimum_scale = 0
+    ch.value_axis.has_major_gridlines = True
+    for ser, color in zip(ch.plots[0].series, (NAVY, RED, GREY)):
+        ser.smooth = False
+        ser.format.line.color.rgb = color
+        ser.marker.format.fill.solid()
+        ser.marker.format.fill.fore_color.rgb = color
+
+
+def _period_slides(prs, f: dict) -> None:
+    periods = f["periods"]
+    if len(periods) < 2:
+        return
+    shown = periods[-12:]
+    cats = [_month(x["month"]) for x in shown]
+    first, last = shown[0], shown[-1]
+    diff = last["rate"] - first["rate"]
+    trend = "yatay seyrediyor" if abs(diff) < 0.25 else ("yükseldi" if diff > 0 else "düştü")
+
+    s = _slide(prs, f"Hata oranı {trend}: {cats[0]} %{first['rate']:.2f}, {cats[-1]} %{last['rate']:.2f}")
+    series = [("Genel hata oranı (%)", [round(x["rate"], 2) for x in shown])]
+    if all(x["combo_rate"] is not None for x in shown):
+        series.append((f"{f['combo_name']} (%)", [round(x["combo_rate"], 2) for x in shown]))
+    _line(s, 0.6, 1.7, 12.1, 5.3, cats, series)
+
+    rows = [["Ay", "Üretim", "Hatalı", "Oran", "Değişim", "Lider hata", "Kayıtlı gün"]]
+    for x in shown:
+        rows.append([_month(x["month"]), f"{x['prod']:,.0f}".replace(",", "."), f"{x['def']:,.0f}".replace(",", "."),
+                     f"%{x['rate']:.2f}", "-" if x["delta"] is None else f"{x['delta']:+.2f} puan",
+                     x["top_error"] or "-", x["days"]])
+    s = _slide(prs, "Ay ay performans")
+    _table(s, 0.6, 1.7, [2.2, 1.7, 1.5, 1.3, 1.7, 2.4, 1.3], rows, min(0.55, 5.3 / len(rows)), 12)
+
+    rows = [["Dönem", "Değişim", "En çok katkı yapan", "Yorum"]]
+    for x in shown[1:]:
+        note = "Belirgin değişim: o aya ait kayıtları incele" if x["clear"] else "Küçük değişim, normal dalgalanma olabilir"
+        rows.append([_month(x["month"]), f"{x['delta']:+.2f} puan", f"{x['driver']} ({x['driver_delta']:+.2f})", note])
+    s = _slide(prs, "Aylık değişimler nereden geliyor?")
+    _table(s, 0.6, 1.7, [2.2, 1.7, 2.9, 5.3], rows, min(0.55, 5.0 / len(rows)), 12)
+    _text(s, 0.6, 6.85, 12.1, 0.4, "Katkı, değişimin hangi makine / vardiyadan geldiğini gösterir; nedenini göstermez.", 11, GREY)
+
+
+def _plan_slides(prs, f: dict) -> None:
+    s = _slide(prs, "Sorundan çözüme: olası neden, çözüm, başarı ölçütü")
+    rows = [["Sorun (veri)", "Olası neden (doğrulanacak)", "Çözüm", "Başarı ölçütü"],
+            [f"{f['combo_name']}: %{f['combo_rate']:.2f}", "Ayar kayması, bakım aralığı, devir-teslim eksikliği",
+             "Vardiya başı ayar kontrol listesi, planlı bakım", f"Oranın genel orana (%{f['rate']:.2f}) yaklaşması"]]
+    prod = next((c for c in f["checks"] if c["label"] == "Ürün"), None)
+    if prod:
+        rows.append([f"Ürün {prod['name']}: %{prod['rate']:.2f}", "Tasarım toleransı, kalıp/aparat, proses parametresi",
+                     "Parametre denemesi ve ilk parça onayı", "Ürün hata oranında aydan aya düşüş"])
+    if f["pareto"]:
+        rows.append([f"{f['pareto'][0][0]}: hataların %{f['pareto'][0][1] / f['total_def'] * 100:.1f}'i",
+                     "Ölçüm, yöntem veya ekipman değişkenliği", "5 Neden; gerekirse Gauge R&R ve Poka-Yoke",
+                     "Bu hata türünde adet ve pay düşüşü"])
+    _table(s, 0.6, 1.8, [3.0, 3.4, 3.2, 2.5], rows, 1.0, 13)
+
+    s = _slide(prs, "Gelecek dönem planı: 90 gün")
+    stages = [("0-30 gün: Teşhis", [f"{f['combo_name']} kayıtlarını topla", "Ayar, bakım ve lot bilgisini günlük yaz", "Ölçüm sistemini kontrol et"]),
+              ("31-60 gün: Uygulama", ["Doğrulanan nedenler için aksiyon al", "Kontrol listesi ve operatör eğitimi", "Haftalık p-grafiği takibi"]),
+              ("61-90 gün: Kalıcılaştırma", ["Önce / sonra karşılaştır", "İşe yarayanı standart talimata ekle", "Sıradaki önceliği seç"])]
+    for i, (name, items) in enumerate(stages):
+        x = 0.6 + i * 4.1
+        _box(s, x, 1.9, 3.9, 0.9, NAVY if i != 1 else RED)
+        _text(s, x + 0.15, 2.1, 3.6, 0.5, name, 18, WHITE, True)
+        _box(s, x, 2.8, 3.9, 3.6, SOFT)
+        for n, item in enumerate(items):
+            _text(s, x + 0.15, 3.05 + n * 1.05, 3.6, 0.95, "• " + item, 15)
+
+    s = _slide(prs, "Gelecek dönem hedefleri ve takip")
+    rows = [["Gösterge", "Mevcut", "Önerilen hedef", "Takip"],
+            ["Genel hata oranı", f"%{f['rate']:.2f}", f"%{f['target_rate']:.2f}", "Aylık"],
+            [f"{f['combo_name']} hata oranı", f"%{f['combo_rate']:.2f}", f"%{(f['combo_rate'] + f['rate']) / 2:.2f}", "Haftalık"],
+            ["Üst sınırı aşan kayıt", f"{f['ooc_high']} / {f['records']}", "Payın yarıya inmesi", "Haftalık"]]
+    _table(s, 0.6, 1.8, [4.2, 2.6, 3.2, 2.1], rows, 0.8, 15)
+    _text(s, 0.6, 5.4, 12.1, 0.8, f"Genel hedef, {f['combo_name']} fazla hatasının yarıya inmesi varsayımıyla hesaplandı. Ekip onayı gerekir.", 13, GREY)
+
+
 def build_quality_pptx(f: dict, filename: str, decisions: list[str], summary: str) -> bytes:
     prs = Presentation()
     prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
@@ -121,12 +216,7 @@ def build_quality_pptx(f: dict, filename: str, decisions: list[str], summary: st
         _bar(s, 0.6, 1.7, 8.6, 5.2, [r[0] for r in top], [r[1] for r in top], "#,##0")
         _table(s, 9.5, 1.9, [2.1, 1.2], [["Hata türü", "Küm. %"]] + [[r[0], f"%{r[2]:.1f}"] for r in top], 0.5)
 
-    if f["monthly"]:
-        vals = [v for _, v in f["monthly"]]
-        flat = max(vals) - min(vals) < 0.5
-        s = _slide(prs, "Aylık hata oranı neredeyse sabit: sorun kalıcı" if flat else "Aylık hata oranı aydan aya değişiyor")
-        _bar(s, 0.6, 1.7, 12.1, 5.2, [k for k, _ in f["monthly"]], vals, "0.00", None)
-        _text(s, 0.6, 6.85, 12, 0.4, "Değerler hata oranıdır (%).", 11, GREY)
+    _period_slides(prs, f)
 
     s = _slide(prs, "Çözüm önerileri ve aksiyon planı")
     _table(s, 0.6, 1.7, [1.4, 5.3, 3.6, 1.8],
@@ -147,6 +237,8 @@ def build_quality_pptx(f: dict, filename: str, decisions: list[str], summary: st
         _box(s, x, y, 3.9, 2.35, SOFT)
         _text(s, x + 0.2, y + 0.2, 3.5, 0.5, name, 18, NAVY, True)
         _text(s, x + 0.2, y + 0.85, 3.5, 1.4, body, 14)
+
+    _plan_slides(prs, f)
 
     for start in range(0, len(decisions), 4):
         s = _slide(prs, "Alınan kararlar")
