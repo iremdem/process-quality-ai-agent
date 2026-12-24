@@ -123,7 +123,7 @@ if uploaded is not None:
             use_container_width=True,
         )
 
-    components.html(live_html, height=1320, scrolling=True)
+    components.html(live_html, height=2100, scrolling=True)
 
     st.divider()
     st.subheader("AI Agent — Soru Sor & Karar Üret")
