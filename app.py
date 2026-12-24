@@ -51,49 +51,61 @@ def _call_pipeline(
     params = list(sig.parameters.values())
     param_names = [p.name for p in params]
 
-    # Mevcut src/pipeline.py ham bytes (data) + file_name bekliyorsa öncelik ver
     if "data" in param_names and file_bytes is not None:
         kwargs: dict[str, Any] = {"data": file_bytes, "file_name": file_name}
         if "sheet_name" in param_names:
             kwargs["sheet_name"] = None
-        raw = run_pipeline(**kwargs)
-        return _normalize_result(raw)
+        return _normalize_result(run_pipeline(**kwargs))
 
-    # Alternatif imzalar için güvenli yedekler
     if len(params) >= 2:
         first_name = param_names[0]
         if first_name in {"data", "file_bytes", "raw_bytes"} and file_bytes is not None:
-            raw = run_pipeline(file_bytes, file_name)
-        else:
-            try:
-                raw = run_pipeline(df, payload)
-            except Exception:
-                if file_bytes is not None:
-                    raw = run_pipeline(file_bytes, file_name)
-                else:
-                    raise
-        return _normalize_result(raw)
+            return _normalize_result(run_pipeline(file_bytes, file_name))
+        try:
+            return _normalize_result(run_pipeline(df, payload))
+        except Exception:
+            if file_bytes is not None:
+                return _normalize_result(run_pipeline(file_bytes, file_name))
+            raise
 
     if len(params) == 1:
         first_name = param_names[0]
         if first_name in {"data", "file_bytes", "raw_bytes"} and file_bytes is not None:
-            raw = run_pipeline(file_bytes)
-        elif first_name in {"payload", "ingested"}:
-            raw = run_pipeline(payload)
-        else:
-            try:
-                raw = run_pipeline(df)
-            except TypeError:
-                raw = run_pipeline(payload)
-        return _normalize_result(raw)
+            return _normalize_result(run_pipeline(file_bytes))
+        if first_name in {"payload", "ingested"}:
+            return _normalize_result(run_pipeline(payload))
+        try:
+            return _normalize_result(run_pipeline(df))
+        except TypeError:
+            return _normalize_result(run_pipeline(payload))
 
     return _normalize_result(run_pipeline())
 
 
+def _build_html_safe(
+    result: dict[str, Any],
+    df: pd.DataFrame | None,
+    filename: str,
+    run_id: str,
+    domain: str,
+    embed_mode: bool,
+) -> str:
+    sig = inspect.signature(build_html_report)
+    kwargs: dict[str, Any] = {
+        "result": result,
+        "df": df,
+        "filename": filename,
+        "run_id": run_id,
+        "domain": domain,
+    }
+    if "embed_mode" in sig.parameters:
+        kwargs["embed_mode"] = embed_mode
+    return build_html_report(**kwargs)
+
+
 def _payload_alerts_to_dicts(payload: Any) -> list[dict[str, Any]]:
     alerts_out: list[dict[str, Any]] = []
-    raw_alerts = getattr(payload, "alerts", None) or []
-    for item in raw_alerts:
+    for item in getattr(payload, "alerts", None) or []:
         if isinstance(item, dict):
             alerts_out.append(item)
         else:
@@ -107,15 +119,7 @@ def _payload_alerts_to_dicts(payload: Any) -> list[dict[str, Any]]:
     return alerts_out
 
 
-def _extract_payload_from_result(result: dict[str, Any], fallback_payload: Any) -> Any:
-    for key in ("payload", "ingested_payload", "data_payload"):
-        candidate = result.get(key)
-        if candidate is not None:
-            return candidate
-    return fallback_payload
-
-
-top_l, top_m, top_r = st.columns([3.2, 1.0, 1.2])
+top_l, top_m, top_r = st.columns([3.2, 1.0, 1.3])
 with top_l:
     uploaded = st.file_uploader(
         "CSV / Excel Dosyası Yükle",
@@ -123,7 +127,9 @@ with top_l:
         label_visibility="collapsed",
     )
 with top_m:
-    run_btn = st.button("Analizi Çalıştır", use_container_width=True, type="primary")
+    run_btn = st.button("Analizi Çalıştır", use_container_width=True, type="primary", disabled=uploaded is None)
+
+export_name = "analiz_sunum.html"
 
 if uploaded is not None:
     file_bytes = uploaded.getvalue()
@@ -142,58 +148,42 @@ if uploaded is not None:
         )
 
     df: pd.DataFrame = st.session_state["df"]
+    payload = st.session_state["payload"]
     result: dict[str, Any] = dict(st.session_state.get("pipeline_result") or {})
-    payload = _extract_payload_from_result(result, st.session_state.get("payload"))
-
     if not result.get("alerts"):
         result["alerts"] = _payload_alerts_to_dicts(payload)
 
-    run_id = (
-        result.get("run_id")
-        or getattr(payload, "run_id", None)
-        or "live-run"
-    )
+    run_id = str(result.get("run_id") or getattr(payload, "run_id", None) or "live-run")
     source_obj = getattr(payload, "source", None)
-    domain = (
+    domain = str(
         result.get("domain")
         or (source_obj.get("inferred_domain") if isinstance(source_obj, dict) else getattr(source_obj, "inferred_domain", None))
         or "process_analytics"
     )
 
-    live_html = build_html_report(
-        result=result,
-        df=df,
-        filename=uploaded.name,
-        run_id=str(run_id),
-        domain=str(domain),
-        embed_mode=True,
-    )
-    export_html = build_html_report(
-        result=result,
-        df=df,
-        filename=uploaded.name,
-        run_id=str(run_id),
-        domain=str(domain),
-        embed_mode=False,
-    )
+    live_html = _build_html_safe(result, df, uploaded.name, run_id, domain, embed_mode=True)
+    export_html = _build_html_safe(result, df, uploaded.name, run_id, domain, embed_mode=False)
+    export_name = f"{uploaded.name.rsplit('.', 1)[0]}_sunum.html"
 
     with top_r:
         st.download_button(
             "HTML Sunum İndir",
             data=export_html.encode("utf-8"),
-            file_name=f"{uploaded.name.rsplit('.', 1)[0]}_sunum.html",
+            file_name=export_name,
             mime="text/html",
             use_container_width=True,
         )
 
-    components.html(live_html, height=1180, scrolling=True)
+    components.html(live_html, height=1320, scrolling=True)
 else:
-    empty_html = build_html_report(
-        result={},
-        df=None,
-        filename="Dosya Bekleniyor",
-        run_id="ready",
-        domain="universal_analytics",
-        embed_mode=True,
-    )
+    with top_r:
+        st.download_button(
+            "HTML Sunum İndir",
+            data=b"",
+            file_name=export_name,
+            mime="text/html",
+            use_container_width=True,
+            disabled=True,
+        )
+    empty_html = _build_html_safe({}, None, "Dosya Bekleniyor", "ready", "universal_analytics", embed_mode=True)
     components.html(empty_html, height=760, scrolling=True)
