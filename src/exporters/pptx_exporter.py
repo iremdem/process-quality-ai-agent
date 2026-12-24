@@ -337,6 +337,21 @@ def build_pptx_report(
             p.font.bold = (c_idx == 0)
             p.font.color.rgb = RED if (c_idx == 0 and "P1" in val) else TEXT_DARK
 
+    # 7. Sohbette alınan kararlar (slayt başına 4)
+    for start in range(0, len(brief.notes), 4):
+        s7 = prs.slides.add_slide(blank)
+        _set_bg(s7, BG)
+        _add_header(s7, "6. Alınan Kararlar", "AI Agent sohbetinde kaydedilen kararlar")
+        box = s7.shapes.add_textbox(Inches(0.6), Inches(1.3), Inches(12.13), Inches(5.8)).text_frame
+        box.word_wrap = True
+        for n, note in enumerate(brief.notes[start:start + 4]):
+            para = box.paragraphs[0] if n == 0 else box.add_paragraph()
+            text = note.replace("**", "")
+            para.text = f"{start + n + 1}. " + (text if len(text) <= 320 else text[:317] + "...")
+            para.font.size = Pt(14)
+            para.font.color.rgb = TEXT_DARK
+            para.space_after = Pt(14)
+
     buf = io.BytesIO()
     prs.save(buf)
     return buf.getvalue()

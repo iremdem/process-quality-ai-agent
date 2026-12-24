@@ -10,16 +10,14 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+from .analyzers.findings import build_findings
+
 try:
     from google import genai as genai_sdk
 except Exception:
     genai_sdk = None  # type: ignore[assignment]
 
-try:
-    import google.generativeai as genai_legacy  # type: ignore
-except Exception:
-    genai_legacy = None  # type: ignore[assignment]
-
+GEMINI_MODELS = ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite")
 
 NEUTRAL_VALUES = {
     "hata yok",
@@ -292,7 +290,22 @@ def _build_domain_facts(df: pd.DataFrame, meta: dict[str, Any]) -> dict[str, Any
         if top_error:
             summary_bullets.append(f"Öncelikli etki '{top_error}' kırılımında yoğunlaşmaktadır (İlk 3 payı: %{top3_share:.1f}).")
 
+    findings = build_findings(df, meta)
+    if findings:
+        actions = findings["actions"]
+        summary_bullets = [findings["summary"]]
+        ooc_count = findings["ooc_high"]
+        top_machine = findings["combo_name"].split(" / ")[0]
+        spc_summary = (f"Kayıt bazlı p-grafiği: {findings['ooc_high']} kayıt üst sınırın üzerinde, "
+                       f"{findings['ooc_low']} kayıt alt sınırın altında.")
+        for k in kpis:
+            if k["label"] == "SPC Kontrol Dışı":
+                k.update(label="Üst Sınır Aşımı", value=f"{ooc_count} kayıt", sub="p-grafiği, +3σ")
+            elif k["label"] == "En Riskli Makine":
+                k.update(value=top_machine, sub=findings["combo_name"])
+
     return {
+        "findings": findings,
         "domain": domain,
         "row_count": row_count,
         "hygiene": hygiene,
@@ -322,37 +335,21 @@ def _call_gemini_with_error(prompt: str) -> tuple[str | None, str | None]:
 
     errors: list[str] = []
 
-    if genai_sdk is not None:
-        try:
-            client = genai_sdk.Client(api_key=api_key)
-            for model_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
-                try:
-                    resp = client.models.generate_content(model=model_name, contents=prompt)
-                    text = (getattr(resp, "text", None) or "").strip()
-                    if text:
-                        return text, None
-                except Exception as exc:
-                    errors.append(f"genai/{model_name}: {exc}")
-        except Exception as exc:
-            errors.append(f"genai_client: {exc}")
+    if genai_sdk is None:
+        return None, "google-genai paketi kurulu değil."
 
-    if genai_legacy is not None:
-        try:
-            genai_legacy.configure(api_key=api_key)
-            for model_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
-                try:
-                    model = genai_legacy.GenerativeModel(model_name)
-                    resp = model.generate_content(prompt)
-                    text = (getattr(resp, "text", None) or "").strip()
-                    if text:
-                        return text, None
-                except Exception as exc:
-                    errors.append(f"legacy/{model_name}: {exc}")
-        except Exception as exc:
-            errors.append(f"legacy_configure: {exc}")
-
-    if genai_sdk is None and genai_legacy is None:
-        errors.append("Ne google-genai ne de google-generativeai paketi kurulu değil.")
+    try:
+        client = genai_sdk.Client(api_key=api_key)
+        for model_name in GEMINI_MODELS:
+            try:
+                resp = client.models.generate_content(model=model_name, contents=prompt)
+                text = (getattr(resp, "text", None) or "").strip()
+                if text:
+                    return text, None
+            except Exception as exc:
+                errors.append(f"{model_name}: {exc}")
+    except Exception as exc:
+        errors.append(f"genai_client: {exc}")
 
     return None, " | ".join(errors[-2:]) if errors else "Bilinmeyen Gemini API hatası."
 
@@ -389,6 +386,8 @@ def generate_agent_brief(df: pd.DataFrame, user_notes: list[str] | None = None) 
         "hygiene": facts["hygiene"],
         "pareto": facts["pareto_rows"][:5],
         "drivers": facts["top_drivers"][:6],
+        "findings_summary": exec_summary,
+        "computed_actions": actions,
         "user_decisions": notes[-5:],
     }
     prompt = (
@@ -409,7 +408,7 @@ def generate_agent_brief(df: pd.DataFrame, user_notes: list[str] | None = None) 
                 exec_summary = str(parsed["executive_summary"])
             if isinstance(parsed.get("ishikawa_6m"), dict):
                 ishikawa = {str(k): [str(x) for x in v[:2]] for k, v in parsed["ishikawa_6m"].items()}
-            if isinstance(parsed.get("actions"), list) and parsed["actions"]:
+            if not facts["findings"] and isinstance(parsed.get("actions"), list) and parsed["actions"]:
                 actions = [tuple(str(x) for x in row[:4]) for row in parsed["actions"] if len(row) >= 4]
             used_llm = True
             llm_error = None
@@ -445,6 +444,8 @@ def answer_user_question(
         "pareto": facts["pareto_rows"][:5],
         "drivers": facts["top_drivers"][:6],
         "spc_summary": facts["spc_summary"],
+        "findings_summary": brief.executive_summary,
+        "actions": brief.actions,
     }
     prompt = (
         "Sen kıdemli bir endüstri ve süreç mühendisliği AI asistanısın. "
@@ -462,6 +463,10 @@ def answer_user_question(
 
     brief.llm_error = err
     q = question.lower()
+    if facts["findings"] and any(k in q for k in ("öner", "çözüm", "aksiyon", "ne yap")):
+        return "\n".join(f"- **{a[0]}** {a[1]}. {a[2]}." for a in brief.actions)
+    if facts["findings"] and any(k in q for k in ("vardiya", "makine", "risk", "en kötü")):
+        return brief.executive_summary
     if any(k in q for k in ("makine", "hat", "en kötü", "risk", "sapma")):
         if facts["top_machine"]:
             return f"Mevcut veride en yüksek pozitif sapma **{facts['top_machine']}** kırılımında görülüyor. Öncelikle bu makinede parametre/bakım ve vardiya karşılaştırması yapılmasını öneririm."
