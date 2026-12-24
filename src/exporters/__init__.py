@@ -1,5 +1,10 @@
-from .excel_exporter import export_analysis_excel
-from .html_exporter import export_html_dashboard
-from .pptx_exporter import export_executive_pptx
+from __future__ import annotations
 
-__all__ = ["export_analysis_excel", "export_html_dashboard", "export_executive_pptx"]
+from .html_exporter import build_html_report
+
+try:
+    from .pptx_exporter import build_pptx_report
+except Exception:  # pragma: no cover
+    build_pptx_report = None  # type: ignore[assignment]
+
+__all__ = ["build_html_report", "build_pptx_report"]
