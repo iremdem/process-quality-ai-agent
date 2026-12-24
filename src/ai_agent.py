@@ -8,11 +8,17 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import streamlit as st
 
 try:
-    import google.generativeai as genai  # type: ignore
+    from google import genai as genai_sdk
 except Exception:
-    genai = None  # type: ignore[assignment]
+    genai_sdk = None  # type: ignore[assignment]
+
+try:
+    import google.generativeai as genai_legacy  # type: ignore
+except Exception:
+    genai_legacy = None  # type: ignore[assignment]
 
 
 NEUTRAL_VALUES = {
@@ -92,12 +98,15 @@ def detect_schema_and_domain(df: pd.DataFrame) -> dict[str, Any]:
     }
 
 
-def _safe_float(v: Any, default: float = 0.0) -> float:
+def _get_gemini_api_key() -> str:
     try:
-        x = float(v)
-        return default if (np.isnan(x) or np.isinf(x)) else x
+        if "GEMINI_API_KEY" in st.secrets:
+            val = str(st.secrets["GEMINI_API_KEY"]).strip()
+            if val:
+                return val
     except Exception:
-        return default
+        pass
+    return os.getenv("GEMINI_API_KEY", "").strip()
 
 
 def _build_domain_facts(df: pd.DataFrame, meta: dict[str, Any]) -> dict[str, Any]:
@@ -128,7 +137,6 @@ def _build_domain_facts(df: pd.DataFrame, meta: dict[str, Any]) -> dict[str, Any
         rate = (total_def / total_prod * 100.0) if total_prod > 0 else 0.0
         ppm = (total_def / total_prod * 1_000_000.0) if total_prod > 0 else 0.0
 
-        # Hata Yok filtrelenmiş Pareto
         if meta["error_col"]:
             err_df = df.assign(_d=def_s).copy()
             err_df = err_df[(err_df["_d"] > 0) & (~err_df[meta["error_col"]].apply(_is_neutral))]
@@ -144,7 +152,6 @@ def _build_domain_facts(df: pd.DataFrame, meta: dict[str, Any]) -> dict[str, Any
                     top3_share += sh
                 pareto_rows.append((str(k), round(float(v), 1), round(cum, 1)))
 
-        # Driver Variance (sadece anlamlı/nötr olmayan boyutlar)
         overall_rate = rate
         cand_cols = [c for c in [meta["machine_col"], meta["shift_col"], meta["operator_col"], meta["lot_col"], meta["product_col"]] if c]
         for col in cand_cols:
@@ -166,7 +173,6 @@ def _build_domain_facts(df: pd.DataFrame, meta: dict[str, Any]) -> dict[str, Any
             if not top_lot and meta["lot_col"] and lbl.startswith(f"{meta['lot_col']}:"):
                 top_lot = lbl.split(":", 1)[1].strip()
 
-        # Günlük SPC kontrolü (3σ)
         if meta["date_col"]:
             tmp = df.assign(_p=prod_s, _d=def_s)
             tmp["_dt"] = pd.to_datetime(tmp[meta["date_col"]], errors="coerce")
@@ -230,7 +236,6 @@ def _build_domain_facts(df: pd.DataFrame, meta: dict[str, Any]) -> dict[str, Any
             {"label": "Sayısal Boyut", "value": str(len(meta["num_cols"])), "sub": f"{len(meta['cat_cols'])} kategori", "accent": "navy"},
         ]
 
-    # 6M Balık Kılçığı (veriye dayalı varsayılan dallar)
     ishikawa_6m = {
         "Makine": [
             f"Yüksek sapma: {top_machine}" if top_machine else "Ekipman/hat bazlı performans farkı",
@@ -258,10 +263,13 @@ def _build_domain_facts(df: pd.DataFrame, meta: dict[str, Any]) -> dict[str, Any
         ],
     }
 
-    # Gerçek bulgulara bağlı, çelişkisiz aksiyonlar
     actions: list[tuple[str, str, str, str]] = []
     if top_error:
-        method = "MSA / Kalibrasyon" if "ölçü" in top_error.lower() else ("5S / Koruyucu Taşıma" if "çizik" in top_error.lower() else "Poka-Yoke / 5 Neden")
+        method = (
+            "MSA / Kalibrasyon"
+            if "ölçü" in top_error.lower()
+            else ("5S / Koruyucu Taşıma" if "çizik" in top_error.lower() else "Poka-Yoke / 5 Neden")
+        )
         actions.append(("P1 - Yüksek", f"'{top_error}' için {method} çalışması başlat", f"İlk 3 problem payı (%{top3_share:.1f}) düşer", "Kalite / Üretim"))
     if top_machine:
         actions.append(("P1 - Yüksek", f"{top_machine} makinesinde SMED/parametre ve bakım denetimi yap", "Ortalamadan pozitif sapmayı kapatır", "Bakım / Süreç"))
@@ -272,16 +280,13 @@ def _build_domain_facts(df: pd.DataFrame, meta: dict[str, Any]) -> dict[str, Any
     if not actions:
         actions.append(("P2 - Orta", "Sürekli izleme ve haftalık Pareto/SPC gözden geçirme rutini kur", "Erken sapma tespiti sağlar", "Operasyon"))
 
-    # Kısa mühendislik özeti
     summary_bullets: list[str] = []
     if domain == "manufacturing_quality":
         if top_error:
             summary_bullets.append(f"En büyük kalite kaybı '{top_error}' kaynaklıdır; ilk 3 hata türü toplam firenin %{top3_share:.1f}'ini oluşturmaktadır.")
         if top_machine:
             summary_bullets.append(f"Makine bazlı sapma analizinde '{top_machine}' ortalamanın üzerinde hata üreterek birincil iyileştirme noktası olarak öne çıkmaktadır.")
-        summary_bullets.append(
-            spc_summary if spc_summary else "Zaman serisi boyunca süreç genel kontrol sınırları dahilindedir."
-        )
+        summary_bullets.append(spc_summary if spc_summary else "Zaman serisi boyunca süreç genel kontrol sınırları dahilindedir.")
     else:
         summary_bullets.append(f"Yüklenen veri seti '{domain}' olarak sınıflandırıldı ({row_count} kayıt, veri hijyeni %{hygiene:.1f}).")
         if top_error:
@@ -310,17 +315,46 @@ def _build_domain_facts(df: pd.DataFrame, meta: dict[str, Any]) -> dict[str, Any
     }
 
 
-def _call_gemini(prompt: str) -> str | None:
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key or genai is None:
-        return None
-    try:
-        genai.configure(api_key=api_key)
-        model = genai.GenerativeModel("gemini-2.0-flash")
-        resp = model.generate_content(prompt)
-        return (resp.text or "").strip()
-    except Exception:
-        return None
+def _call_gemini_with_error(prompt: str) -> tuple[str | None, str | None]:
+    api_key = _get_gemini_api_key()
+    if not api_key:
+        return None, "GEMINI_API_KEY bulunamadı (Streamlit Secrets veya ortam değişkeni boş)."
+
+    errors: list[str] = []
+
+    if genai_sdk is not None:
+        try:
+            client = genai_sdk.Client(api_key=api_key)
+            for model_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
+                try:
+                    resp = client.models.generate_content(model=model_name, contents=prompt)
+                    text = (getattr(resp, "text", None) or "").strip()
+                    if text:
+                        return text, None
+                except Exception as exc:
+                    errors.append(f"genai/{model_name}: {exc}")
+        except Exception as exc:
+            errors.append(f"genai_client: {exc}")
+
+    if genai_legacy is not None:
+        try:
+            genai_legacy.configure(api_key=api_key)
+            for model_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
+                try:
+                    model = genai_legacy.GenerativeModel(model_name)
+                    resp = model.generate_content(prompt)
+                    text = (getattr(resp, "text", None) or "").strip()
+                    if text:
+                        return text, None
+                except Exception as exc:
+                    errors.append(f"legacy/{model_name}: {exc}")
+        except Exception as exc:
+            errors.append(f"legacy_configure: {exc}")
+
+    if genai_sdk is None and genai_legacy is None:
+        errors.append("Ne google-genai ne de google-generativeai paketi kurulu değil.")
+
+    return None, " | ".join(errors[-2:]) if errors else "Bilinmeyen Gemini API hatası."
 
 
 @dataclass
@@ -330,6 +364,7 @@ class AgentBrief:
     ishikawa_6m: dict[str, list[str]]
     actions: list[tuple[str, str, str, str]]
     used_llm: bool = False
+    llm_error: str | None = None
     notes: list[str] = field(default_factory=list)
 
 
@@ -342,43 +377,44 @@ def generate_agent_brief(df: pd.DataFrame, user_notes: list[str] | None = None) 
     ishikawa = facts["ishikawa_6m"]
     actions = facts["actions"]
     used_llm = False
+    llm_error: str | None = None
 
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if api_key and genai is not None:
-        compact = {
-            "domain": facts["domain"],
-            "row_count": facts["row_count"],
-            "top_error": facts["top_error"],
-            "top_machine": facts["top_machine"],
-            "top3_share": facts["top3_share"],
-            "ooc_count": facts["ooc_count"],
-            "hygiene": facts["hygiene"],
-            "pareto": facts["pareto_rows"][:5],
-            "drivers": facts["top_drivers"][:6],
-            "user_decisions": notes[-5:],
-        }
-        prompt = (
-            "Sen kıdemli bir endüstri ve kalite mühendisisin. Aşağıdaki doğrulanmış veri özetine göre Türkçe olarak "
-            "yalnızca geçerli bir JSON döndür:\n"
-            '{"executive_summary":"2-3 cümle net mühendislik yorumu",'
-            '"ishikawa_6m":{"Makine":["..."],"Metot":["..."],"Malzeme":["..."],"Ölçüm":["..."],"İnsan":["..."],"Çevre":["..."]},'
-            '"actions":[["P1 - Yüksek","somut aksiyon ve yöntem","beklenen etki","sorumlu"]]}\n'
-            f"VERİ: {json.dumps(compact, ensure_ascii=False)}"
-        )
-        raw = _call_gemini(prompt)
-        if raw:
-            try:
-                m = re.search(r"\{.*\}", raw, re.DOTALL)
-                parsed = json.loads(m.group(0) if m else raw)
-                if parsed.get("executive_summary"):
-                    exec_summary = str(parsed["executive_summary"])
-                if isinstance(parsed.get("ishikawa_6m"), dict):
-                    ishikawa = {str(k): [str(x) for x in v[:2]] for k, v in parsed["ishikawa_6m"].items()}
-                if isinstance(parsed.get("actions"), list) and parsed["actions"]:
-                    actions = [tuple(str(x) for x in row[:4]) for row in parsed["actions"] if len(row) >= 4]
-                used_llm = True
-            except Exception:
-                pass
+    compact = {
+        "domain": facts["domain"],
+        "row_count": facts["row_count"],
+        "top_error": facts["top_error"],
+        "top_machine": facts["top_machine"],
+        "top3_share": facts["top3_share"],
+        "ooc_count": facts["ooc_count"],
+        "hygiene": facts["hygiene"],
+        "pareto": facts["pareto_rows"][:5],
+        "drivers": facts["top_drivers"][:6],
+        "user_decisions": notes[-5:],
+    }
+    prompt = (
+        "Sen kıdemli bir endüstri ve kalite mühendisisin. Aşağıdaki doğrulanmış veri özetine göre Türkçe olarak "
+        "yalnızca geçerli bir JSON döndür:\n"
+        '{"executive_summary":"2-3 cümle net mühendislik yorumu",'
+        '"ishikawa_6m":{"Makine":["..."],"Metot":["..."],"Malzeme":["..."],"Ölçüm":["..."],"İnsan":["..."],"Çevre":["..."]},'
+        '"actions":[["P1 - Yüksek","somut aksiyon ve yöntem","beklenen etki","sorumlu"]]}\n'
+        f"VERİ: {json.dumps(compact, ensure_ascii=False)}"
+    )
+    raw, err = _call_gemini_with_error(prompt)
+    llm_error = err
+    if raw:
+        try:
+            m = re.search(r"\{.*\}", raw, re.DOTALL)
+            parsed = json.loads(m.group(0) if m else raw)
+            if parsed.get("executive_summary"):
+                exec_summary = str(parsed["executive_summary"])
+            if isinstance(parsed.get("ishikawa_6m"), dict):
+                ishikawa = {str(k): [str(x) for x in v[:2]] for k, v in parsed["ishikawa_6m"].items()}
+            if isinstance(parsed.get("actions"), list) and parsed["actions"]:
+                actions = [tuple(str(x) for x in row[:4]) for row in parsed["actions"] if len(row) >= 4]
+            used_llm = True
+            llm_error = None
+        except Exception as exc:
+            llm_error = f"JSON ayrıştırma hatası: {exc}"
 
     return AgentBrief(
         facts=facts,
@@ -386,12 +422,19 @@ def generate_agent_brief(df: pd.DataFrame, user_notes: list[str] | None = None) 
         ishikawa_6m=ishikawa,
         actions=actions,
         used_llm=used_llm,
+        llm_error=llm_error,
         notes=notes,
     )
 
 
-def answer_user_question(question: str, df: pd.DataFrame, brief: AgentBrief) -> str:
+def answer_user_question(
+    question: str,
+    df: pd.DataFrame,
+    brief: AgentBrief,
+    chat_history: list[dict[str, str]] | None = None,
+) -> str:
     facts = brief.facts
+    recent_turns = (chat_history or [])[-6:]
     compact = {
         "domain": facts["domain"],
         "kpis": facts["kpis"],
@@ -405,15 +448,19 @@ def answer_user_question(question: str, df: pd.DataFrame, brief: AgentBrief) -> 
     }
     prompt = (
         "Sen kıdemli bir endüstri ve süreç mühendisliği AI asistanısın. "
-        "Sadece verilen doğrulanmış rakamlara dayanarak Türkçe, kısa ve aksiyon odaklı yanıt ver. "
+        "Sadece verilen doğrulanmış rakamlara dayanarak Türkçe, net ve aksiyon odaklı yanıt ver. "
         "Veri dışında sayı uydurma.\n"
         f"VERİ ÖZETİ: {json.dumps(compact, ensure_ascii=False)}\n"
+        f"SON SOHBET: {json.dumps(recent_turns, ensure_ascii=False)}\n"
         f"KULLANICI SORUSU: {question}"
     )
-    llm_ans = _call_gemini(prompt)
+    llm_ans, err = _call_gemini_with_error(prompt)
     if llm_ans:
+        brief.used_llm = True
+        brief.llm_error = None
         return llm_ans
 
+    brief.llm_error = err
     q = question.lower()
     if any(k in q for k in ("makine", "hat", "en kötü", "risk", "sapma")):
         if facts["top_machine"]:
@@ -425,5 +472,5 @@ def answer_user_question(question: str, df: pd.DataFrame, brief: AgentBrief) -> 
         return facts["spc_summary"] or f"Aykırı / kontrol dışı kayıt sayısı: **{facts['ooc_count']}**."
     return (
         f"**Yönetici Özeti:** {brief.executive_summary}\n\n"
-        "*(İpucu: Gerçek zamanlı serbest sohbet için Streamlit Secrets içine `GEMINI_API_KEY` ekleyebilirsin.)*"
+        f"*(Canlı Gemini yanıtı alınamadı — Tanı: `{err or 'Bilinmiyor'}`)*"
     )
