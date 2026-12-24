@@ -29,17 +29,9 @@ st.markdown(
 )
 
 
-def _call_pipeline(df: pd.DataFrame, payload: Any) -> dict[str, Any]:
-    sig = inspect.signature(run_pipeline)
-    params = list(sig.parameters.values())
-    if len(params) >= 2:
-        raw = run_pipeline(df, payload)
-    else:
-        try:
-            raw = run_pipeline(df)
-        except TypeError:
-            raw = run_pipeline(payload)
-
+def _normalize_result(raw: Any) -> dict[str, Any]:
+    if raw is None:
+        return {}
     if isinstance(raw, dict):
         return raw
     if hasattr(raw, "model_dump"):
@@ -47,6 +39,55 @@ def _call_pipeline(df: pd.DataFrame, payload: Any) -> dict[str, Any]:
     if hasattr(raw, "to_dict"):
         return raw.to_dict()
     return {}
+
+
+def _call_pipeline(
+    df: pd.DataFrame,
+    payload: Any,
+    file_bytes: bytes | None = None,
+    file_name: str = "upload.xlsx",
+) -> dict[str, Any]:
+    sig = inspect.signature(run_pipeline)
+    params = list(sig.parameters.values())
+    param_names = [p.name for p in params]
+
+    # Mevcut src/pipeline.py ham bytes (data) + file_name bekliyorsa öncelik ver
+    if "data" in param_names and file_bytes is not None:
+        kwargs: dict[str, Any] = {"data": file_bytes, "file_name": file_name}
+        if "sheet_name" in param_names:
+            kwargs["sheet_name"] = None
+        raw = run_pipeline(**kwargs)
+        return _normalize_result(raw)
+
+    # Alternatif imzalar için güvenli yedekler
+    if len(params) >= 2:
+        first_name = param_names[0]
+        if first_name in {"data", "file_bytes", "raw_bytes"} and file_bytes is not None:
+            raw = run_pipeline(file_bytes, file_name)
+        else:
+            try:
+                raw = run_pipeline(df, payload)
+            except Exception:
+                if file_bytes is not None:
+                    raw = run_pipeline(file_bytes, file_name)
+                else:
+                    raise
+        return _normalize_result(raw)
+
+    if len(params) == 1:
+        first_name = param_names[0]
+        if first_name in {"data", "file_bytes", "raw_bytes"} and file_bytes is not None:
+            raw = run_pipeline(file_bytes)
+        elif first_name in {"payload", "ingested"}:
+            raw = run_pipeline(payload)
+        else:
+            try:
+                raw = run_pipeline(df)
+            except TypeError:
+                raw = run_pipeline(payload)
+        return _normalize_result(raw)
+
+    return _normalize_result(run_pipeline())
 
 
 def _payload_alerts_to_dicts(payload: Any) -> list[dict[str, Any]]:
@@ -66,6 +107,14 @@ def _payload_alerts_to_dicts(payload: Any) -> list[dict[str, Any]]:
     return alerts_out
 
 
+def _extract_payload_from_result(result: dict[str, Any], fallback_payload: Any) -> Any:
+    for key in ("payload", "ingested_payload", "data_payload"):
+        candidate = result.get(key)
+        if candidate is not None:
+            return candidate
+    return fallback_payload
+
+
 top_l, top_m, top_r = st.columns([3.2, 1.0, 1.2])
 with top_l:
     uploaded = st.file_uploader(
@@ -80,43 +129,51 @@ if uploaded is not None:
     file_bytes = uploaded.getvalue()
     file_sig = f"{uploaded.name}:{len(file_bytes)}"
 
-    if st.session_state.get("file_sig") != file_sig:
+    if st.session_state.get("file_sig") != file_sig or run_btn:
         ingested = ingest_bytes(file_bytes, uploaded.name)
         st.session_state["file_sig"] = file_sig
         st.session_state["df"] = ingested.df
         st.session_state["payload"] = ingested.payload
-        st.session_state["pipeline_result"] = _call_pipeline(ingested.df, ingested.payload)
-    elif run_btn:
-        ingested = ingest_bytes(file_bytes, uploaded.name)
-        st.session_state["df"] = ingested.df
-        st.session_state["payload"] = ingested.payload
-        st.session_state["pipeline_result"] = _call_pipeline(ingested.df, ingested.payload)
+        st.session_state["pipeline_result"] = _call_pipeline(
+            ingested.df,
+            ingested.payload,
+            file_bytes=file_bytes,
+            file_name=uploaded.name,
+        )
 
     df: pd.DataFrame = st.session_state["df"]
-    payload = st.session_state["payload"]
     result: dict[str, Any] = dict(st.session_state.get("pipeline_result") or {})
+    payload = _extract_payload_from_result(result, st.session_state.get("payload"))
 
     if not result.get("alerts"):
         result["alerts"] = _payload_alerts_to_dicts(payload)
 
-    run_id = getattr(payload, "run_id", "live-run")
+    run_id = (
+        result.get("run_id")
+        or getattr(payload, "run_id", None)
+        or "live-run"
+    )
     source_obj = getattr(payload, "source", None)
-    domain = getattr(source_obj, "inferred_domain", "process_analytics")
+    domain = (
+        result.get("domain")
+        or (source_obj.get("inferred_domain") if isinstance(source_obj, dict) else getattr(source_obj, "inferred_domain", None))
+        or "process_analytics"
+    )
 
     live_html = build_html_report(
         result=result,
         df=df,
         filename=uploaded.name,
-        run_id=run_id,
-        domain=domain,
+        run_id=str(run_id),
+        domain=str(domain),
         embed_mode=True,
     )
     export_html = build_html_report(
         result=result,
         df=df,
         filename=uploaded.name,
-        run_id=run_id,
-        domain=domain,
+        run_id=str(run_id),
+        domain=str(domain),
         embed_mode=False,
     )
 
