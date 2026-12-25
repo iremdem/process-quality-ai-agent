@@ -3,5 +3,4 @@ pandas
 numpy
 openpyxl
 python-pptx
-matplotlib
 google-genai

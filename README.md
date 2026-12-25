@@ -1,10 +1,21 @@
-# Process & Quality AI Agent
+# Analitik AI Agent
 
-Herhangi bir CSV/XLSX dosyasını yüklediğinizde sütun adlarına kilitlenmeden şema profilleyen, veri kalitesi ve çapraz tutarsızlık kontrolleri yapan, deterministik Python analizleri (`Pareto`, `ABC`, `SPC`, çapraz matris) çalıştıran ve tek JSON sözleşmesinden **HTML dashboard**, **Excel**, **PPTX** üreten modüler araç.
-Sayısal hesaplamalar ve doğrulamalar src/ altında deterministik olarak yürütülür.
+CSV/Excel yükleyin: agent veriyi temizler, sütunları tanır, analiz planını önerir (siz onaylar ya da düzeltirsiniz),
+dashboard, PowerPoint sunumu ve Excel raporu üretir, sorularınızı yanıtlar ve kararlarınızı kaydeder.
 
-İsteğe bağlı LLM katmanı yalnızca yorum ve aksiyon taslağı için ayrılır; metrik üretmez.
+Sayılar Python'da hesaplanır. Gemini yalnızca plan önerisi, yorum ve sohbet için kullanılır.
+
 ## Çalıştırma
 ```bash
 pip install -r requirements.txt
 streamlit run app.py
+```
+Gemini için `.streamlit/secrets.toml` dosyasına `GEMINI_API_KEY = "..."` yazın (GitHub'a yüklemeyin).
+Gemini'ye sütun adları, örnek değerler ve özet sonuçlar gönderilir; gizli veride anonimleştirin.
+
+## Yapı
+- `agent/data.py` okuma, temizleme, sütun tanıma
+- `agent/plan.py` analiz planı
+- `agent/analyze.py` hesaplamalar
+- `agent/llm.py` Gemini
+- `agent/dashboard.py`, `agent/report.py` çıktılar
