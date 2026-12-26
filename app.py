@@ -34,6 +34,8 @@ st.markdown(
 def _normalize_result(raw: Any) -> dict[str, Any]:
     if raw is None:
         return {}
+    if isinstance(raw, tuple):  # run_pipeline (df, sonuç) döndürür
+        raw = raw[-1]
     if isinstance(raw, dict):
         return raw
     if hasattr(raw, "model_dump"):
