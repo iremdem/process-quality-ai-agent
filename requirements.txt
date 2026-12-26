@@ -4,4 +4,4 @@ numpy
 openpyxl
 python-pptx
 matplotlib
-google-generativeai
+google-genai

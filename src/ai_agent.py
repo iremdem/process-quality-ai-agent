@@ -325,7 +325,7 @@ def _call_gemini_with_error(prompt: str) -> tuple[str | None, str | None]:
     if genai_sdk is not None:
         try:
             client = genai_sdk.Client(api_key=api_key)
-            for model_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
+            for model_name in ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"):
                 try:
                     resp = client.models.generate_content(model=model_name, contents=prompt)
                     text = (getattr(resp, "text", None) or "").strip()
@@ -339,7 +339,7 @@ def _call_gemini_with_error(prompt: str) -> tuple[str | None, str | None]:
     if genai_legacy is not None:
         try:
             genai_legacy.configure(api_key=api_key)
-            for model_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
+            for model_name in ("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"):
                 try:
                     model = genai_legacy.GenerativeModel(model_name)
                     resp = model.generate_content(prompt)
